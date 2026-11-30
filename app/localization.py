@@ -110,7 +110,7 @@ def solve_position(xy: np.ndarray, pairs: list[tuple[int, int, float]],
     cost = np.abs(measured - (D[..., J] - D[..., I])).sum(axis=-1)
 
     def refine(start):
-        start = np.clip(start, [xmin, ymin], [xmax, ymax])   # ostatni punkt siatki może lekko wystawać
+        start = np.clip(start, [xmin, ymin], [xmax, ymax])
         res = least_squares(residuals, start, bounds=([xmin, ymin], [xmax, ymax]),
                             method="trf", loss="huber", f_scale=config.HUBER_SCALE_M)
         rms = float(np.sqrt(np.mean(residuals(res.x) ** 2)))

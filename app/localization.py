@@ -14,7 +14,8 @@ from .models import Event, EventStatus, Node
 logger = logging.getLogger("lokalizator")
 
 
-# Siatka w metrach
+# układ współrzędnych
+
 class LocalFrame:
     """Zamiana (lat, lon) <-> (x, y) w metrach wokół punktu (lat0, lon0).
     Przybliżenie płaskie: przy obszarze kilku km błąd jest pomijalny."""
@@ -33,7 +34,6 @@ class LocalFrame:
         return self.lat0 + y / self.ky, self.lon0 + x / self.kx
 
 
-# Różnica czasu z korelacji obwiedni
 
 def resample(envelope, fs_in: float, fs_out: float) -> np.ndarray:
     """Przelicza obwiednię na inną częstotliwość próbkowania (gdyby węzły miały różne)."""
@@ -63,7 +63,7 @@ def measure_tdoa(env_i, start_i_s: float, env_j, start_j_s: float,
     offset = start_j_s - start_i_s
     dts = offset + lags / fs
 
-    #  |dt| <= odległość między węzłami / prędkość dźwięku
+    # |dt| <= odległość między węzłami / prędkość dźwięku
     allowed = np.abs(dts) <= max_dt_s
     if not allowed.any():
         return None
@@ -84,7 +84,7 @@ class Solution:
     x: float
     y: float
     radius_m: float
-    rms_m: float      # średni błąd w metrach
+    rms_m: float
     ambiguous: bool
 
 
@@ -101,7 +101,6 @@ def solve_position(xy: np.ndarray, pairs: list[tuple[int, int, float]],
         d = np.hypot(p[0] - xy[:, 0], p[1] - xy[:, 1])
         return measured - (d[J] - d[I])
 
-    # liczenie błędu w każdym punkcie
 
     xs = np.arange(xmin, xmax + config.GRID_STEP_M, config.GRID_STEP_M)
     ys = np.arange(ymin, ymax + config.GRID_STEP_M, config.GRID_STEP_M)
@@ -110,7 +109,7 @@ def solve_position(xy: np.ndarray, pairs: list[tuple[int, int, float]],
     cost = np.abs(measured - (D[..., J] - D[..., I])).sum(axis=-1)
 
     def refine(start):
-        start = np.clip(start, [xmin, ymin], [xmax, ymax])
+        start = np.clip(start, [xmin, ymin], [xmax, ymax])   # ostatni punkt siatki może lekko wystawać
         res = least_squares(residuals, start, bounds=([xmin, ymin], [xmax, ymax]),
                             method="trf", loss="huber", f_scale=config.HUBER_SCALE_M)
         rms = float(np.sqrt(np.mean(residuals(res.x) ** 2)))
@@ -119,8 +118,7 @@ def solve_position(xy: np.ndarray, pairs: list[tuple[int, int, float]],
     iy, ix = np.unravel_index(np.argmin(cost), cost.shape)
     best_p, best_rms = refine([X[iy, ix], Y[iy, ix]])
 
-    # Przy 3 węzłach mogą istnieć DWA punkty pasujące do pomiarów.
-    # Sprawdzamy najlepszy punkt siatki daleko od pierwszego rozwiązania.
+
     ambiguous = False
     far = np.hypot(X - best_p[0], Y - best_p[1]) > config.AMBIGUITY_DIST_M
     if far.any():
@@ -130,6 +128,7 @@ def solve_position(xy: np.ndarray, pairs: list[tuple[int, int, float]],
         distinct = np.hypot(*(p2 - best_p)) > config.AMBIGUITY_DIST_M
         if distinct and rms2 <= best_rms + 1.0:
             ambiguous = True
+            # Wybieramy kandydata bliżej środka węzłów (tam zwykle chronimy las).
             center = xy.mean(axis=0)
             if np.hypot(*(p2 - center)) < np.hypot(*(best_p - center)):
                 best_p, best_rms = p2, rms2
@@ -138,7 +137,7 @@ def solve_position(xy: np.ndarray, pairs: list[tuple[int, int, float]],
     if not (xmin + edge < best_p[0] < xmax - edge and ymin + edge < best_p[1] < ymax - edge):
         return None
 
-    # liczenie niepewności
+
     d = np.hypot(best_p[0] - xy[:, 0], best_p[1] - xy[:, 1])
     u = (best_p - xy) / d[:, None]
     jac = -(u[J] - u[I])
@@ -153,7 +152,7 @@ def solve_position(xy: np.ndarray, pairs: list[tuple[int, int, float]],
 
 
 def localize_event(db: Session, event: Event) -> None:
-    """Liczy pozycję zdarzenia i zapisuje wynik w obiekcie event"""
+    """Liczy pozycję zdarzenia i zapisuje wynik w obiekcie event (commit robi wywołujący)."""
     packets = sorted(event.packets, key=lambda p: p.node_id)
     ids = [p.node_id for p in packets]
     nodes = {n.node_id: n for n in db.scalars(select(Node).where(Node.node_id.in_(ids)))}
@@ -164,7 +163,7 @@ def localize_event(db: Session, event: Event) -> None:
     fs = max(p.sample_rate_hz for p in packets)
     envs = [resample(p.envelope, p.sample_rate_hz, fs) for p in packets]
     t_ref = min(p.window_start_us for p in packets)
-    starts = [(p.window_start_us - t_ref) / 1e6 for p in packets]   # [s] od najwcześniejszego okna
+    starts = [(p.window_start_us - t_ref) / 1e6 for p in packets]
     c = config.SPEED_OF_SOUND
 
     pairs = []

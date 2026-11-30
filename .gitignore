@@ -1,4 +1,8 @@
 *.bin
 esp32/device/config.py
 .venv
-lokalizator.db
+*.db
+.pytest_cache/
+__pycache__/
+.env
+deploy

@@ -38,17 +38,23 @@ def assign_to_event(db: Session, packet: Packet) -> Event:
         event.start_us = min(event.start_us, start)
         event.end_us = max(event.end_us, end)
 
+    if packet.demo:
+        event.demo = True
     packet.event = event
     return event
 
 
 def update_status(db: Session, event: Event) -> None:
-    """Kiedy zdarzenie ma pakiety od wszystkich aktywnych węzłów dostaje status ready"""
+    """Zdarzenie dostaje status ready, gdy ma pakiety od węzłów
+    aktywnych i online (odezwały się niedawno)."""
     if event.status != EventStatus.OPEN:
         return
-    active_nodes = set(db.scalars(select(Node.node_id).where(Node.active)).all())
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=config.ONLINE_TIMEOUT_S)
+    awaited = set(db.scalars(
+        select(Node.node_id).where(Node.active).where(Node.last_seen_at >= cutoff)
+    ).all())
     have = event.node_ids
-    if len(have) >= config.MIN_NODES and active_nodes <= have:
+    if len(have) >= config.MIN_NODES and awaited <= have:
         _mark_ready(db, event)
 
 
@@ -69,10 +75,11 @@ def close_stale_events(db: Session) -> int:
 
 
 def _mark_ready(db: Session, event: Event) -> None:
-    """Zdarzenie jest gotowe"""
+    """Zdarzenie jest kompletne -> od razu liczymy pozycję."""
     event.status = EventStatus.READY
     try:
-        localize_event(db, event)
+        localize_event(db, event)   # ustawia lat, lon, accuracy_m i status LOCALIZED / FAILED
     except Exception:
+        # Błąd w algorytmie nie może zablokować zapisu pakietu.
         logger.exception("Błąd algorytmu lokalizacji dla zdarzenia %s", event.id)
         event.status = EventStatus.FAILED

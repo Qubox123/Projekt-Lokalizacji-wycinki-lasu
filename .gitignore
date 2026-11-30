@@ -1,8 +1,8 @@
-
 # Python
 __pycache__/
 *.pyc
 .venv/
+.venv
 
 # PlatformIO
 .pio/
@@ -10,3 +10,10 @@ __pycache__/
 # System / IDE
 .DS_Store
 .vscode/
+
+# Firmware
+*.bin
+esp32/device/config.py
+
+# Database
+lokalizator.db

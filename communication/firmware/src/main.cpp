@@ -14,6 +14,13 @@
 #include "envelope_transport.h"
 #include "audio_integration.h"
 #include "airtime_budget.h"
+#ifndef AUDIO_CAPTURE_C6
+#define AUDIO_CAPTURE_C6 0
+#endif
+#ifndef AUDIO_THRESHOLD
+#define AUDIO_THRESHOLD 70
+#endif
+#include "audio_capture_c6.h"
 
 #ifndef NODE_ID
 #error "Set NODE_ID=0 (root), 1 (relay), 2 (leaf)"
@@ -90,6 +97,11 @@ AudioAckFrame ackQueue[ACK_QUEUE_CAP]{};
 std::uint8_t ackHead = 0, ackCount = 0;
 std::int64_t ackNextDueUs = 0;
 EnvelopeAssembler assemblers[3];
+#if AUDIO_CAPTURE_C6 && defined(HW_XIAO_C6)
+AudioCaptureC6 audioCapture;
+std::int64_t lastAudioProbeUs = -120000000LL;
+std::int64_t lastAdcStatusUs = 0;
+#endif
 
 void clearClient() { client = ClientExchange{}; }
 bool serverBusy() {
@@ -439,11 +451,40 @@ void setup() {
   radio.setDio1Action(onDio1);
   armReceive();
   Serial.println("Radio ready v4");
+#if AUDIO_CAPTURE_C6 && defined(HW_XIAO_C6)
+  if (!audioCapture.begin()) Serial.println("ADC_DISABLED: initialization failed");
+#endif
 }
 
 void loop() {
   pollRadio();
   const std::int64_t now = esp_timer_get_time();
+#if AUDIO_CAPTURE_C6 && defined(HW_XIAO_C6)
+  // Acoustic transport validation: trigger by sound level, NOT TFLite classification.
+  // The actual chainsaw classifier will replace this threshold trigger.
+  CapturedEnvelope acquired;
+  if (audioCapture.pop(acquired)) {
+    uint8_t peak = 0;
+    for (uint8_t v : acquired.values) if (v > peak) peak = v;
+    if (peak >= AUDIO_THRESHOLD && now - lastAudioProbeUs >= 90000000LL) {
+      if (submitEnvelope(acquired.values, CapturedEnvelope::kCount,
+                         CapturedEnvelope::kRateHz, acquired.first_sample_local_us)) {
+        lastAudioProbeUs = now;
+        Serial.printf("ADC_AUDIO_PROBE node=%d peak=%u first_us=%lld (NOT_ML)\n",
+                      NODE_ID, unsigned(peak), (long long)acquired.first_sample_local_us);
+      } else {
+        Serial.printf("ADC_AUDIO_WAIT node=%d peak=%u unsynced_or_queue_full\n",
+                      NODE_ID, unsigned(peak));
+      }
+    }
+  }
+  if (now - lastAdcStatusUs > 30000000LL) {
+    lastAdcStatusUs = now;
+    Serial.printf("ADC_DIAG node=%d battery_adc_raw=%u dropped_windows=%lu\n",
+                  NODE_ID, unsigned(audioCapture.batteryRaw()),
+                  (unsigned long)audioCapture.droppedWindows());
+  }
+#endif
   if (radioState == RADIO_TX && now - txStartedUs > TX_TIMEOUT_US) {
     Serial.printf("TX timeout purpose=%u\n", unsigned(txPurpose));
     radio.standby(); radioState = RADIO_IDLE; txPurpose = TX_NONE;

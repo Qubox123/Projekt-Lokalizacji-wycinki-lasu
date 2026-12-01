@@ -61,3 +61,20 @@ def test_reject_bad_payloads_and_reset_epoch_on_reboot():
     assert result is not None
     assert bridge.process_line(line(boot="aabbccdd"), base + 1_000_000) is not None
     assert bridge.boot_id == "aabbccdd"
+
+
+def test_bridge_passes_tdoa_metadata_and_api_key():
+    sent = []
+    bridge = GatewayBridge("https://example.invalid", api_key="fixture-secret")
+    def fake_urlopen(req, timeout):
+        sent.append(req)
+        return FakeHTTP()
+    with patch("communication.gateway_bridge.urlopen", fake_urlopen):
+        payload = bridge.process_line(line(node="node2", event_id=86),
+                                      1_796_000_000_000_000)
+    assert payload["sync_age_ms"] == 30
+    assert payload["hops"] == 1
+    assert payload["lora_event_id"] == 86
+    assert payload["demo"] is False
+    assert sent[0].get_header("X-api-key") == "fixture-secret"
+    assert json.loads(sent[0].data) == payload

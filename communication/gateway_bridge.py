@@ -10,6 +10,7 @@ import argparse
 from collections import deque
 import json
 import logging
+import os
 import time
 from dataclasses import dataclass, field
 from urllib.error import HTTPError, URLError
@@ -26,6 +27,7 @@ class GatewayBridge:
     api_base: str
     allow_demo: bool = False
     dry_run: bool = False
+    api_key: str | None = None
     boot_id: str | None = None
     epoch_minus_root_us: int | None = None
     sent: set[tuple[str, str, int]] = field(default_factory=set)
@@ -99,13 +101,25 @@ class GatewayBridge:
             "window_start_us": timestamp,
             "sample_rate_hz": float(rate_hz),
             "envelope": samples,
+            "lora_event_id": event_id,
+            "demo": demo,
         }
+        for field in ("sync_age_ms", "hops"):
+            if field in message:
+                value = message[field]
+                if type(value) is not int or value < 0 or (field == "hops" and value > 10):
+                    LOGGER.warning("Dropped malformed %s: %r", field, value)
+                    return None
+                payload[field] = value
         if self.dry_run:
             LOGGER.info("DRY-RUN %s id=%d samples=%d", node, event_id, len(samples))
             return payload
         body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["X-API-Key"] = self.api_key
         req = Request(self.api_base.rstrip("/") + "/packets", data=body,
-                      headers={"Content-Type": "application/json"}, method="POST")
+                      headers=headers, method="POST")
         try:
             with urlopen(req, timeout=8) as response:
                 response.read()
@@ -140,7 +154,8 @@ def main() -> int:
     p.add_argument("--dry-run", action="store_true", help="Validate and print without POST")
     args = p.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    bridge = GatewayBridge(api_base=args.api, allow_demo=args.allow_demo, dry_run=args.dry_run)
+    bridge = GatewayBridge(api_base=args.api, allow_demo=args.allow_demo,
+                           dry_run=args.dry_run, api_key=os.getenv("IOT_API_KEY"))
     if args.input_log:
         with open(args.input_log, "r", encoding="utf-8", errors="replace") as handle:
             for line in handle:

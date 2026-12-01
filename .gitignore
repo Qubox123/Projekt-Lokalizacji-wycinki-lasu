@@ -17,3 +17,7 @@ esp32/device/config.py
 
 # Database
 lokalizator.db
+*.db
+.pytest_cache/
+.env
+deploy

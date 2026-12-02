@@ -1,8 +1,23 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+.venv
+
+# PlatformIO
+.pio/
+
+# System / IDE
+.DS_Store
+.vscode/
+
+# Firmware
 *.bin
 esp32/device/config.py
-.venv
+
+# Database
+lokalizator.db
 *.db
 .pytest_cache/
-__pycache__/
 .env
 deploy

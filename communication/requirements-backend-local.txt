@@ -1,0 +1,11 @@
+# Minimal backend + local integration test requirements (UTF-8).
+# Use a venv; do not modify globally installed Python packages.
+fastapi>=0.110,<1
+uvicorn>=0.27,<1
+pydantic>=2,<3
+sqlalchemy>=2,<3
+numpy>=1.26
+scipy>=1.11
+requests>=2.31
+httpx>=0.27
+pytest>=8

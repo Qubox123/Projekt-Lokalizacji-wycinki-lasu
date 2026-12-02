@@ -21,6 +21,12 @@
 #define AUDIO_THRESHOLD 70
 #endif
 #include "audio_capture_c6.h"
+// ML_DETECTOR=1: chainsaw classifier (TFLite Micro) decides when to send an envelope,
+// instead of the AUDIO_THRESHOLD sound level. See README_ML_LORA.md.
+#ifndef ML_DETECTOR
+#define ML_DETECTOR 0
+#endif
+#include "ml/ml_audio_c6.h"
 
 #ifndef NODE_ID
 #error "Set NODE_ID=0 (root), 1 (relay), 2 (leaf)"
@@ -98,8 +104,18 @@ std::uint8_t ackHead = 0, ackCount = 0;
 std::int64_t ackNextDueUs = 0;
 EnvelopeAssembler assemblers[3];
 #if AUDIO_CAPTURE_C6 && defined(HW_XIAO_C6)
+#if ML_DETECTOR
+MlAudioC6 audioCapture;
+// One detected event may wait for clock sync (submitEnvelope refuses while unsynced);
+// its first-sample timestamp stays valid, so it is retried for a while, not dropped.
+MlEvent pendingMlEvent;
+bool havePendingMlEvent = false;
+std::int64_t pendingMlEventSinceUs = 0;
+static constexpr std::int64_t ML_EVENT_RETRY_US = 30000000LL;
+#else
 AudioCaptureC6 audioCapture;
 std::int64_t lastAudioProbeUs = -120000000LL;
+#endif
 std::int64_t lastAdcStatusUs = 0;
 #endif
 
@@ -440,6 +456,11 @@ void setup() {
                 static_cast<unsigned long>(gatewayBootId),
                 static_cast<long long>(esp_timer_get_time()));
 #endif
+#if AUDIO_CAPTURE_C6 && defined(HW_XIAO_C6) && ML_DETECTOR
+  // Detector tasks run on their own: start them before the radio, so a board without
+  // (or with a failing) SX1262 still shows ML_WIN logs for bench tests of the detector.
+  if (!audioCapture.begin()) Serial.println("ADC_DISABLED: initialization failed");
+#endif
   pinMode(PIN_RF_SWITCH, OUTPUT);
   digitalWrite(PIN_RF_SWITCH, HIGH);
   SPI.begin(PIN_SCK, PIN_MISO, PIN_MOSI, PIN_NSS);
@@ -451,7 +472,7 @@ void setup() {
   radio.setDio1Action(onDio1);
   armReceive();
   Serial.println("Radio ready v4");
-#if AUDIO_CAPTURE_C6 && defined(HW_XIAO_C6)
+#if AUDIO_CAPTURE_C6 && defined(HW_XIAO_C6) && !ML_DETECTOR
   if (!audioCapture.begin()) Serial.println("ADC_DISABLED: initialization failed");
 #endif
 }
@@ -460,6 +481,38 @@ void loop() {
   pollRadio();
   const std::int64_t now = esp_timer_get_time();
 #if AUDIO_CAPTURE_C6 && defined(HW_XIAO_C6)
+#if ML_DETECTOR
+  // Chainsaw detected (2 of 3 windows, cooldown): envelope of the voting 2 s,
+  // timestamped at its first acquired sample.
+  if (!havePendingMlEvent && audioCapture.pop(pendingMlEvent)) {
+    havePendingMlEvent = true;
+    pendingMlEventSinceUs = now;
+    Serial.printf("ML_EVENT node=%d p_max=%.3f first_us=%lld\n", NODE_ID,
+                  double(pendingMlEvent.p_max),
+                  (long long)pendingMlEvent.envelope.first_sample_local_us);
+  }
+  if (havePendingMlEvent) {
+    const CapturedEnvelope& env = pendingMlEvent.envelope;
+    if (submitEnvelope(env.values, CapturedEnvelope::kCount, CapturedEnvelope::kRateHz,
+                       env.first_sample_local_us)) {
+      havePendingMlEvent = false;
+      Serial.printf("ML_EVENT_SUBMITTED node=%d first_us=%lld\n", NODE_ID,
+                    (long long)env.first_sample_local_us);
+    } else if (now - pendingMlEventSinceUs > ML_EVENT_RETRY_US) {
+      havePendingMlEvent = false;
+      Serial.printf("ML_EVENT_DROPPED node=%d unsynced_or_queue_full for %llds\n", NODE_ID,
+                    (long long)(ML_EVENT_RETRY_US / 1000000LL));
+    }
+  }
+  if (now - lastAdcStatusUs > 30000000LL) {
+    lastAdcStatusUs = now;
+    Serial.printf("ADC_DIAG node=%d battery_adc_raw=%u dropped_windows=%lu ml_last_p=%.3f "
+                  "ml_envelopes_lost=%lu\n",
+                  NODE_ID, unsigned(audioCapture.batteryRaw()),
+                  (unsigned long)audioCapture.droppedWindows(), double(audioCapture.lastP()),
+                  (unsigned long)audioCapture.expiredEnvelopes());
+  }
+#else
   // Acoustic transport validation: trigger by sound level, NOT TFLite classification.
   // The actual chainsaw classifier will replace this threshold trigger.
   CapturedEnvelope acquired;
@@ -484,6 +537,7 @@ void loop() {
                   NODE_ID, unsigned(audioCapture.batteryRaw()),
                   (unsigned long)audioCapture.droppedWindows());
   }
+#endif  // ML_DETECTOR
 #endif
   if (radioState == RADIO_TX && now - txStartedUs > TX_TIMEOUT_US) {
     Serial.printf("TX timeout purpose=%u\n", unsigned(txPurpose));

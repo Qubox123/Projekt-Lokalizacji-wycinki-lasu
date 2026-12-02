@@ -40,8 +40,11 @@ mikrofon GPIO0 ─┐  ADC1 DMA 64 kHz (na zmianę) ─ bateria GPIO5 (średnia,
   priorytetem (1) nie blokuje obsługi SX1262 dłużej niż 1 tick. Zdarzenie czekające na
   synchronizację zegara jest ponawiane przez 30 s (`submitEnvelope` odmawia, gdy węzeł nie
   jest zsynchronizowany).
-- **Przerwy w danych:** przepełnienie DMA, skok czasu > 20 ms albo zgubiony blok resetują
-  filtr, profil tła i głosy alarmu.
+- **Przerwy w danych i zegar ADC:** ADC na C6 chodzi ok. 0,17% szybciej niż nominalne 32 kHz
+  (pomiar na 3 płytkach). Oryginalne sprawdzanie skoku czasu > 20 ms uznawało to za przerwę i
+  resetowało detektor co 12 s. Teraz odchyłka jest śledzona płynnie w znacznikach czasu
+  (`adc_clock_ppm` w `ADC_DIAG`). Filtr, profil tła i głosy alarmu resetuje tylko prawdziwa
+  utrata danych: przepełnienie DMA (`on_pool_ovf`), błąd odczytu albo skok > 200 ms.
 
 ## Pliki
 

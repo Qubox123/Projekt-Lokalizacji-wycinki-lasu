@@ -21,6 +21,10 @@ struct adc_digi_output_data_t {
   union { struct { std::uint32_t data:12, reserved12:1, channel:3, unit:1, reserved17_31:15; } type2;
           std::uint32_t val; };
 };
+struct adc_continuous_evt_data_t { std::uint8_t* conv_frame_buffer; std::uint32_t size; };
+typedef bool (*adc_continuous_callback_t)(adc_continuous_handle_t, const adc_continuous_evt_data_t*, void*);
+struct adc_continuous_evt_cbs_t { adc_continuous_callback_t on_conv_done, on_pool_ovf; };
+inline esp_err_t adc_continuous_register_event_callbacks(adc_continuous_handle_t, const adc_continuous_evt_cbs_t*, void*) { return ESP_OK; }
 inline esp_err_t adc_continuous_new_handle(const adc_continuous_handle_cfg_t*, adc_continuous_handle_t*) { return ESP_OK; }
 inline esp_err_t adc_continuous_config(adc_continuous_handle_t, const adc_continuous_config_t*) { return ESP_OK; }
 inline esp_err_t adc_continuous_start(adc_continuous_handle_t) { return ESP_OK; }

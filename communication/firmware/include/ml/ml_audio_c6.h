@@ -72,6 +72,9 @@ class MlAudioC6 {
     cfg.pattern_num = 2;
     cfg.adc_pattern = pattern;
     s = adc_continuous_config(adc_, &cfg);
+    adc_continuous_evt_cbs_t cbs{};
+    cbs.on_pool_ovf = onPoolOverflow;  // real data loss -> reset the audio stream
+    if (s == ESP_OK) s = adc_continuous_register_event_callbacks(adc_, &cbs, this);
     if (s == ESP_OK) s = adc_continuous_start(adc_);
     if (s != ESP_OK) { Serial.printf("ADC_START_ERROR=%d\n", s); return false; }
     if (xTaskCreate(captureEntry, "ml_capture", 4096, this, 5, nullptr) != pdPASS ||
@@ -92,6 +95,8 @@ class MlAudioC6 {
   std::uint32_t droppedWindows() const { return gaps_ + dropped_blocks_; }
   std::uint32_t expiredEnvelopes() const { return expired_; }
   float lastP() const { return last_p_; }
+  // Measured ADC clock offset vs esp_timer, in ppm (diagnostic; ~+1700 seen on the C6).
+  long adcClockPpm() const { return clock_ppm_; }
 
  private:
   struct PcmBlock {
@@ -101,6 +106,11 @@ class MlAudioC6 {
   };
   struct Request { std::int64_t start_us; float p_max; };
 
+  static bool IRAM_ATTR onPoolOverflow(adc_continuous_handle_t, const adc_continuous_evt_data_t*,
+                                       void* self) {
+    static_cast<MlAudioC6*>(self)->overflows_ = static_cast<MlAudioC6*>(self)->overflows_ + 1;
+    return false;
+  }
   static void captureEntry(void* a) { static_cast<MlAudioC6*>(a)->captureLoop(); }
   static void inferEntry(void* a) { static_cast<MlAudioC6*>(a)->inferLoop(); }
 
@@ -113,6 +123,7 @@ class MlAudioC6 {
   void restartStream(std::int64_t anchor_us) {
     decimator_.reset();
     anchor_us_ = anchor_us;
+    stream_start_us_ = anchor_us;
     mic_samples_ = 0;
     pcm_samples_ = 0;
     filled_ = 0;
@@ -125,6 +136,7 @@ class MlAudioC6 {
     std::uint32_t battery_sum = 0, battery_n = 0;
     restartStream(0);
     bool anchored = false;
+    std::uint32_t seen_overflows = 0;
     while (true) {
       std::uint32_t n_bytes = 0;
       const esp_err_t st = adc_continuous_read(adc_, bytes, sizeof(bytes), &n_bytes, 30);
@@ -133,6 +145,11 @@ class MlAudioC6 {
         anchored = false; ++gaps_;
         vTaskDelay(pdMS_TO_TICKS(5));
         continue;
+      }
+      if (overflows_ != seen_overflows) {  // DMA pool overflowed: samples were lost
+        seen_overflows = overflows_;
+        if (anchored) ++gaps_;
+        anchored = false;
       }
       const std::uint32_t n = n_bytes / sizeof(adc_digi_output_data_t);
       const auto* d = reinterpret_cast<const adc_digi_output_data_t*>(bytes);
@@ -146,10 +163,22 @@ class MlAudioC6 {
           esp_timer_get_time() - std::int64_t(mic_in_frame) * 1000000LL / kMicHz;
       const std::int64_t predicted =
           anchor_us_ + std::int64_t(mic_samples_) * 1000000LL / kMicHz;
-      if (!anchored || first_us - predicted > 20000 || predicted - first_us > 20000) {
+      const std::int64_t err = first_us - predicted;
+      if (!anchored || err > 200000 || err < -200000) {
+        // start, lost samples (overflow / read error) or a >200 ms jump: new stream
         if (anchored) ++gaps_;
         restartStream(first_us);
         anchored = true;
+      } else {
+        // No samples were lost, only the clocks disagree: the ADC runs ~0.2% off its
+        // nominal rate (20 ms after 12 s). Track it smoothly in the time base instead of
+        // resetting the detector (which the original 20 ms check did every 12 s).
+        anchor_us_ += err / 16;
+        ring_.retime(pcmTime(anchor_us_, pcm_samples_));
+        if (mic_samples_ > std::uint64_t(kMicHz) * 10) {  // after 10 s, for ADC_DIAG
+          const std::int64_t nominal_us = std::int64_t(mic_samples_) * 1000000LL / kMicHz;
+          clock_ppm_ = long((nominal_us - (first_us - stream_start_us_)) * 1000000LL / nominal_us);
+        }
       }
       for (std::uint32_t i = 0; i < n; ++i) {
         const auto& s = d[i].type2;
@@ -242,7 +271,9 @@ class MlAudioC6 {
   PcmBlock block_{};
   adc_continuous_handle_t adc_ = nullptr;
   QueueHandle_t blocks_ = nullptr, requests_ = nullptr, events_ = nullptr;
-  std::int64_t anchor_us_ = 0;
+  std::int64_t anchor_us_ = 0, stream_start_us_ = 0;
+  volatile long clock_ppm_ = 0;
+  volatile std::uint32_t overflows_ = 0;
   std::uint64_t mic_samples_ = 0, pcm_samples_ = 0;
   std::uint32_t seq_ = 0, epoch_ = 0;
   int filled_ = 0;

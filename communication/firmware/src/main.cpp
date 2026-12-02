@@ -507,10 +507,10 @@ void loop() {
   if (now - lastAdcStatusUs > 30000000LL) {
     lastAdcStatusUs = now;
     Serial.printf("ADC_DIAG node=%d battery_adc_raw=%u dropped_windows=%lu ml_last_p=%.3f "
-                  "ml_envelopes_lost=%lu\n",
+                  "ml_envelopes_lost=%lu adc_clock_ppm=%ld\n",
                   NODE_ID, unsigned(audioCapture.batteryRaw()),
                   (unsigned long)audioCapture.droppedWindows(), double(audioCapture.lastP()),
-                  (unsigned long)audioCapture.expiredEnvelopes());
+                  (unsigned long)audioCapture.expiredEnvelopes(), audioCapture.adcClockPpm());
   }
 #else
   // Acoustic transport validation: trigger by sound level, NOT TFLite classification.

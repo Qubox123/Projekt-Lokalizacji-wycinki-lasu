@@ -89,6 +89,13 @@ static void testEnvelopeRing() {
   for (int i = 0; i < 2 * 16000; ++i) ring.push(0);
   assert(ring.poll(out) == EnvelopeRing::Poll::READY);
   assert(out.first_sample_local_us == t0);
+  // retime: the time base follows the corrected ADC clock, audio stays untouched
+  ring.reset(t0);
+  for (int i = 0; i < 3 * 16000; ++i) ring.push(0);
+  ring.retime(t0 + 3000000 + 6000);          // ADC clock found 6 ms (0.2%) slow
+  ring.request(t0 + 1006000);
+  assert(ring.poll(out) == EnvelopeRing::Poll::READY);
+  assert(out.first_sample_local_us == t0 + 1006000);
   std::puts("PASS: envelope ring 100 Hz, 4 s history, window cut by first-sample time");
 }
 

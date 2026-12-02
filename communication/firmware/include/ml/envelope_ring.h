@@ -73,6 +73,14 @@ class EnvelopeRing {
     return Poll::READY;
   }
 
+  // The ADC clock is not exactly nominal (~0.2% off on the C6), so the capture task
+  // keeps correcting its time base; this moves the ring's time base along, without
+  // touching the audio: next_sample_us = acquisition time of the next pushed sample.
+  void retime(std::int64_t next_sample_us) {
+    const std::int64_t pushed = std::int64_t(bins_done_) * kSamplesPerBin + in_bin_;
+    t0_us_ = next_sample_us - pushed * 1000000LL / kInputHz;
+  }
+
   std::uint64_t binsDone() const { return bins_done_; }
   // Acquisition time of the next bin to be completed.
   std::int64_t nowUs() const { return t0_us_ + std::int64_t(bins_done_) * kBinUs; }

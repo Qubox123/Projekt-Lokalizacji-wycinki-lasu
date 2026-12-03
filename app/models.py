@@ -38,7 +38,7 @@ class Node(Base):
     battery_mv: Mapped[int | None]
 
     # Do wysyłki statusu do ThingsBoard
-    tb_new: Mapped[bool] = mapped_column(default=True)   # jest nowy status do wysłania
+    tb_dirty: Mapped[bool] = mapped_column(default=True)   # jest nowy status do wysłania
     tb_online: Mapped[bool | None]                          # jaki stan "online" ostatnio wysłano
 
     statuses: Mapped[list["NodeStatus"]] = relationship(back_populates="node")

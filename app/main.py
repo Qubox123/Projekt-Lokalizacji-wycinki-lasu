@@ -10,7 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from . import config
+from . import config, thingsboard
 from .database import Base, SessionLocal, engine, get_db
 from .group import assign_to_event, close_stale_events, update_status
 from .models import Event, Node, NodeStatus, Packet, utcnow
@@ -49,12 +49,11 @@ async def lifespan(_app: FastAPI):
     if not config.API_KEY:
         logger.warning("Brak API_KEY: zapis danych jest otwarty dla każdego (tylko do testów lokalnych!)")
     if not config.TB_TOKEN:
-        logger.warning("Brak TB_TOKEN: wyniki nie będą wysyłane do ThingsBoard")
-    if not config.TB_NODE_TOKENS:
-        logger.warning("Brak TB_NODE_TOKENS: status węzłów nie będzie wysyłany do ThingsBoard")
+        logger.warning("Brak TB_TOKEN: wyniki i status węzłów nie będą wysyłane do ThingsBoard")
     task = asyncio.create_task(_background_loop())
     yield
     task.cancel()
+    thingsboard.close()   # zamknij połączenie MQTT przy wyłączaniu serwera
 
 app = FastAPI(title="Lokalizator wycinki: backend", lifespan=lifespan)
 
@@ -62,7 +61,7 @@ DB = Annotated[Session, Depends(get_db)]
 
 
 def require_api_key(x_api_key: Annotated[str | None, Header()] = None) -> None:
-    """Sprawdza nagłówek X-API-Key."""
+    """Sprawdza nagłówek X-API-Key. Używane przy każdym zapisie danych."""
     if not config.API_KEY:
         return
     if not x_api_key or not secrets.compare_digest(x_api_key, config.API_KEY):
@@ -92,7 +91,7 @@ def insert_update_node(node_id: Annotated[str, Path(min_length=1, max_length=32)
         db.add(node)
     for field, value in fields.items():
         setattr(node, field, value)
-    node.tb_new = True
+    node.tb_dirty = True
     db.commit()
     db.refresh(node)
     return node
@@ -114,7 +113,7 @@ def receive_status(node_id: str, data: NodeStatusIn, db: DB):
     node.last_seen_at = utcnow()
     if data.battery_mv is not None:
         node.battery_mv = data.battery_mv
-    node.tb_new = True
+    node.tb_dirty = True
     db.commit()
     db.refresh(row)
     return row

@@ -6,7 +6,7 @@ from typing import Annotated
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query
 from fastapi.responses import JSONResponse
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -53,7 +53,7 @@ async def lifespan(_app: FastAPI):
     task = asyncio.create_task(_background_loop())
     yield
     task.cancel()
-    thingsboard.close()   # zamknij połączenie MQTT przy wyłączaniu serwera
+    thingsboard.close()   # zamknij połączenie MQTT
 
 app = FastAPI(title="Lokalizator wycinki: backend", lifespan=lifespan)
 
@@ -80,8 +80,7 @@ def health():
 
 @app.put("/nodes/{node_id}", response_model=NodeOut, dependencies=WRITE)
 def insert_update_node(node_id: Annotated[str, Path(min_length=1, max_length=32)], data: NodeIn, db: DB):
-    """Dodaje węzeł albo zmienia jego dane. Przy zmianie wystarczą zmienione pola,
-    np. {"active": false}. Nowy węzeł musi mieć lat i lon (albo latitude i longitude)."""
+    """Dodaje węzeł albo zmienia jego dane. Nowy węzeł musi mieć lat i lon (albo latitude i longitude)."""
     fields = data.model_dump(exclude_unset=True, exclude_none=True)
     node = db.get(Node, node_id)
     if node is None:
@@ -127,6 +126,19 @@ def list_status(node_id: str, db: DB, limit: Annotated[int, Query(ge=1, le=500)]
     ).all()
 
 
+@app.delete("/nodes/{node_id}", dependencies=WRITE)
+def delete_node(node_id: str, db: DB):
+    """Usuwa węzeł razem z jego statusami i pakietami."""
+    node = db.get(Node, node_id)
+    if node is None:
+        raise HTTPException(status_code=404, detail=f"Nieznany węzeł '{node_id}'")
+    db.execute(delete(NodeStatus).where(NodeStatus.node_id == node_id))
+    db.execute(delete(Packet).where(Packet.node_id == node_id))
+    db.delete(node)
+    db.commit()
+    return {"status": "deleted", "node_id": node_id}
+
+
 # Pakiety
 
 @app.post("/packets", status_code=201, dependencies=WRITE)
@@ -147,6 +159,7 @@ def receive_packet(packet: PacketIn, db: DB):
         return JSONResponse(status_code=200, content={"status": "duplicate"})
 
     node.last_seen_at = utcnow()
+    node.tb_dirty = True
 
     if packet.sync_age_ms is not None and packet.sync_age_ms > config.MAX_SYNC_AGE_MS:
         db.commit()

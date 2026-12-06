@@ -1,7 +1,6 @@
 """Wysyłka do ThingsBoard przez MQTT:
-  - wyniki lokalizacji,
-  - status węzłów : telemetria urządzeń node0, node1, node2 wysyłana po nazwie
-    (Gateway API).
+  - wyniki lokalizacji: mapa wycinki, bez zmian dla dashboardu,
+  - status węzłów : telemetria urządzeń node0, node1
 """
 import json
 import logging
@@ -12,7 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import config
-from .models import Event, EventStatus, Node, NodeStatus, as_utc, utcnow
+from .models import Event, EventStatus, Node, NodeStatus, Packet, as_utc, utcnow
 
 logger = logging.getLogger("lokalizator")
 
@@ -21,10 +20,10 @@ TOPIC_GW_CONNECT = "v1/gateway/connect"
 TOPIC_GW_TELEMETRY = "v1/gateway/telemetry"
 
 
-# MQTT
+# mqtt
 
 class _Connection:
-    """połączenie z ThingsBoard, nawiązywane przy pierwszej wysyłce i utrzymywane w tle."""
+    """Połączenie z thingsboard"""
 
     def __init__(self):
         self.client: mqtt.Client | None = None
@@ -43,7 +42,7 @@ class _Connection:
 
     def _start(self) -> None:
         c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="lokalizator-backend")
-        c.username_pw_set(config.TB_TOKEN)   # w ThingsBoard token urządzenia = nazwa użytkownika MQTT
+        c.username_pw_set(config.TB_TOKEN)
         if config.TB_MQTT_TLS:
             c.tls_set()
         c.on_connect = self._on_connect
@@ -79,7 +78,6 @@ class _Connection:
 
 _connection = _Connection()
 
-
 def _publish(topic: str, payload: dict) -> bool | None:
     return _connection.publish(topic, payload)
 
@@ -89,10 +87,10 @@ def close() -> None:
     _connection.close()
 
 
-# Wynik lokalizacji
+# wynik lokalizacji
 
 def build_payload(event: Event) -> dict:
-    """Telemetria Lokalizatora. 'ts' to czas zdarzenia w milisekundach """
+    """Telemetria Lokalizatora. 'ts' to czas zdarzenia w milisekundach"""
     return {
         "ts": event.start_us // 1000,
         "values": {
@@ -106,9 +104,10 @@ def build_payload(event: Event) -> dict:
 
 
 def send_pending(db: Session) -> int:
-    """Wysyła zlokalizowane zdarzenia, których jeszcze nie wysłano. Zwraca, ile wysłano."""
+    """Wysyła zlokalizowane zdarzenia, których jeszcze nie wysłano. Zwraca, ile wysłano.
+    """
     if not config.TB_TOKEN:
-        return 0   # brak tokenu = wysyłka wyłączona
+        return 0
 
     events = db.scalars(
         select(Event)
@@ -124,13 +123,15 @@ def send_pending(db: Session) -> int:
             break
         event.tb_sent = True
         sent += 1
+        logger.info("Wysłano do ThingsBoard zdarzenie %s (%.6f, %.6f)", event.id, event.lat, event.lon)
     return sent
 
 
 # status węzłów
 
-def build_node_values(node: Node, latest: NodeStatus | None, online: bool) -> dict:
-    """Wartości telemetrii węzła. """
+def build_node_values(node: Node, latest: NodeStatus | None, online: bool,
+                      last_packet: Packet | None = None) -> dict:
+    """Wartości telemetrii węzła. Pola, których nie znamy (None), pomijamy."""
     values = {
         "online": online,
         "active": node.active,
@@ -140,6 +141,9 @@ def build_node_values(node: Node, latest: NodeStatus | None, online: bool) -> di
     if latest is not None:
         for key in ("uptime_s", "sync_age_ms", "offset_us", "drift_ppm", "rtt_us", "retries", "rssi", "snr"):
             values[key] = getattr(latest, key)
+    if last_packet is not None:
+        values["last_detection_ms"] = last_packet.window_start_us // 1000
+        values["detection_level"] = max(last_packet.envelope)
     return {k: v for k, v in values.items() if v is not None}
 
 
@@ -159,15 +163,20 @@ def send_node_status(db: Session) -> int:
             select(NodeStatus).where(NodeStatus.node_id == node.node_id)
             .order_by(NodeStatus.id.desc()).limit(1)
         ).first()
+        last_packet = db.scalars(
+            select(Packet).where(Packet.node_id == node.node_id)
+            .order_by(Packet.window_start_us.desc()).limit(1)
+        ).first()
 
-        # 1) przedstawiamy węzeł bramie (z profilem, gdyby ThingsBoard miał go dopiero utworzyć),
-        # 2) wysyłamy jego telemetrię: {"node1": [{"ts": ..., "values": {...}}]}
+
+        # 2) wysyłamy telemetrię: {"node1": [{"ts": ..., "values": {...}}]}
         payload = {node.node_id: [{"ts": int(now.timestamp() * 1000),
-                                   "values": build_node_values(node, latest, online)}]}
+                                   "values": build_node_values(node, latest, online, last_packet)}]}
         if not _publish(TOPIC_GW_CONNECT, {"device": node.node_id, "type": config.TB_NODE_PROFILE}) \
                 or not _publish(TOPIC_GW_TELEMETRY, payload):
-            break
+            break   # brak połączenia
         node.tb_dirty = False
         node.tb_online = online
         sent += 1
+        logger.info("Wysłano do ThingsBoard status %s (online=%s)", node.node_id, online)
     return sent

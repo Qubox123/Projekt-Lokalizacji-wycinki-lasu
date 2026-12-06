@@ -1,15 +1,8 @@
 """Udaje bramę: rejestruje 3 węzły testowe (sim1-sim3), losuje miejsce cięcia, wysyła pakiety
 na serwer i pokazuje, jak daleko od prawdziwego miejsca wyszedł wynik.
 
-Uruchomienie (serwer musi działać w drugim oknie: uvicorn app.main:app):
-    python symulator.py            # jedno cięcie, serwer lokalny
-    python symulator.py 5          # pięć cięć, co 3 s
-
-Na serwer w internecie (PowerShell):
-    $env:SERVER="https://twoj-adres"; $env:API_KEY="klucz"; python symulator.py 3
-
-Węzły sim1-sim3 to węzły TESTOWE. Po teście na prawdziwym serwerze wyłącz je
-(PUT /nodes/sim1 z {"active": false}), żeby grupowanie na nie nie czekało.
+Na serwer w internecie:
+    $env:SERVER=""; $env:API_KEY=""; python symulator.py 1
 """
 import os
 import sys
@@ -27,11 +20,11 @@ NODES = {"sim1": (50.0535, 19.8560), "sim2": (50.0560, 19.8590), "sim3": (50.053
 
 
 def main(count: int) -> None:
+    print("Serwer:", SERVER, "| klucz API:", "tak" if HEADERS else "NIE")
     rng = np.random.default_rng()
     for node_id, (lat, lon) in NODES.items():
         requests.put(f"{SERVER}/nodes/{node_id}", json={"lat": lat, "lon": lon, "active": True},
                      headers=HEADERS, timeout=10).raise_for_status()
-        # status testowy: węzeł staje się "online", w ThingsBoard pojawi się bateria
         requests.post(f"{SERVER}/nodes/{node_id}/status", json={"battery_mv": int(rng.integers(3600, 4200))},
                       headers=HEADERS, timeout=10).raise_for_status()
 
@@ -39,7 +32,7 @@ def main(count: int) -> None:
     xy = np.array([frame.to_xy(*v) for v in NODES.values()])
 
     for k in range(count):
-        true_xy = rng.dirichlet([1, 1, 1]) @ xy   # losowe miejsce w trójkącie węzłów
+        true_xy = rng.dirichlet([1, 1, 1]) @ xy
         t_emit_us = int(time.time() * 1e6)
         for p in synth_packets(NODES, frame.to_latlon(*true_xy), t_emit_us, rng):
             r = requests.post(f"{SERVER}/packets", json=p, headers=HEADERS, timeout=10)

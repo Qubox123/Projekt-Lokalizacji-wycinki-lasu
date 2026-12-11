@@ -7,6 +7,7 @@
 #include <esp_timer.h>
 #include <esp_system.h>
 #include <cstring>
+#include <cstdio>
 #include "protocol.h"
 #include "sync_math.h"
 #include "clock_discipline.h"
@@ -27,16 +28,28 @@
 #define ML_DETECTOR 0
 #endif
 #include "ml/ml_audio_c6.h"
+#ifndef WIFI_UPLINK
+#define WIFI_UPLINK 0
+#endif
+#if WIFI_UPLINK && NODE_ID == 0
+#include "wifi_uplink.h"
+WifiUplink uplink;
+#endif
 
 #ifndef NODE_ID
-#error "Set NODE_ID=0 (root), 1 (relay), 2 (leaf)"
+#error "Set NODE_ID=0 (root), 1..LAST_NODE_ID (sensors)"
+#endif
+// Static chain 0 <- 1 <- ... <- LAST_NODE_ID; the last node is the leaf.
+#ifndef LAST_NODE_ID
+#define LAST_NODE_ID 2
 #endif
 #ifndef DEMO_ENVELOPE
 #define DEMO_ENVELOPE 0
 #endif
-static_assert(NODE_ID >= 0 && NODE_ID <= 2, "NODE_ID must be 0..2");
+static_assert(LAST_NODE_ID >= 1 && LAST_NODE_ID <= MAX_NODE_ID, "LAST_NODE_ID must be 1..MAX_NODE_ID");
+static_assert(NODE_ID >= 0 && NODE_ID <= LAST_NODE_ID, "NODE_ID must be 0..LAST_NODE_ID");
 static constexpr int PARENT_ID = NODE_ID == 0 ? -1 : NODE_ID - 1;
-static constexpr int CHILD_ID = NODE_ID < 2 ? NODE_ID + 1 : -1;
+static constexpr int CHILD_ID = NODE_ID < LAST_NODE_ID ? NODE_ID + 1 : -1;
 
 #ifdef HW_XIAO_C6
 static constexpr int PIN_SCK=19, PIN_MISO=20, PIN_MOSI=18;
@@ -102,7 +115,7 @@ struct AudioSender {
 AudioAckFrame ackQueue[ACK_QUEUE_CAP]{};
 std::uint8_t ackHead = 0, ackCount = 0;
 std::int64_t ackNextDueUs = 0;
-EnvelopeAssembler assemblers[3];
+EnvelopeAssembler assemblers[MAX_NODE_ID + 1];
 #if AUDIO_CAPTURE_C6 && defined(HW_XIAO_C6)
 #if ML_DETECTOR
 MlAudioC6 audioCapture;
@@ -192,7 +205,10 @@ void enqueueAck(std::uint8_t receiver, std::uint8_t origin, std::uint32_t id) {
 #if NODE_ID == 0
 void printEnvelopeForBridge(const EnvelopeEvent& e) {
   const std::int64_t now = esp_timer_get_time();
-  Serial.printf("ENVELOPE_JSON {\"boot_id\":\"%08lx\",\"node_id\":\"node%u\","
+  // Built in one buffer and written at once, so a log line from another task
+  // cannot land in the middle of the JSON.
+  static char line[1400];
+  int n = snprintf(line, sizeof line, "ENVELOPE_JSON {\"boot_id\":\"%08lx\",\"node_id\":\"node%u\","
                 "\"event_id\":%lu,\"root_start_us\":%lld,\"root_now_us\":%lld,"
                 "\"sample_rate_hz\":%u,\"sync_age_ms\":%u,\"hops\":%u,"
                 "\"demo\":%s,\"envelope\":[",
@@ -202,8 +218,12 @@ void printEnvelopeForBridge(const EnvelopeEvent& e) {
                 unsigned(e.rate_hz), unsigned(e.sync_age_ms), unsigned(e.hops),
                 (e.flags & AUDIO_FLAG_DEMO) ? "true" : "false");
   for (std::uint16_t i = 0; i < e.count; ++i)
-    Serial.printf("%s%u", i ? "," : "", unsigned(e.samples[i]));
-  Serial.println("]}");
+    n += snprintf(line + n, sizeof line - n, "%s%u", i ? "," : "", unsigned(e.samples[i]));
+  snprintf(line + n, sizeof line - n, "]}");
+  Serial.println(line);
+#if WIFI_UPLINK
+  uplink.submit(e);
+#endif
 }
 #endif
 
@@ -248,7 +268,7 @@ bool submitEnvelope(const std::uint8_t* samples, std::uint16_t count,
 void handleSync(const Frame& f, std::int64_t rxAtUs) {
   if (!validFrame(f) || f.dst != NODE_ID) return;
   if (CHILD_ID >= 0 && f.type == SYNC_REQ && f.src == CHILD_ID) {
-    if (serverBusy() || (NODE_ID == 1 && client.seq != 0)) {
+    if (serverBusy() || (NODE_ID != 0 && client.seq != 0)) {
       Serial.printf("BUSY child=%u seq=%u\n", f.src, f.seq); return;
     }
     server.child = f.src; server.seq = f.seq; server.t2 = rxAtUs;
@@ -284,13 +304,8 @@ void handleSync(const Frame& f, std::int64_t rxAtUs) {
 // Only expected direct neighbor is accepted; src denotes the transmitter,
 // while origin identifies the microphone that acquired the envelope.
 bool validIncomingAudio(std::uint8_t sender, std::uint8_t origin) {
-#if NODE_ID == 0
-  return sender == 1 && (origin == 1 || origin == 2);
-#elif NODE_ID == 1
-  return sender == 2 && origin == 2;
-#else
-  (void)sender; (void)origin; return false;
-#endif
+  // From our child only, carrying an envelope recorded by it or further down the chain.
+  return CHILD_ID >= 0 && sender == CHILD_ID && origin >= CHILD_ID && origin <= LAST_NODE_ID;
 }
 void handleAudioMeta(const AudioMetaFrame& m) {
   if (!validHeader(m.h) || m.h.dst != NODE_ID ||
@@ -329,7 +344,7 @@ void handleAudioChunk(const AudioChunkFrame& c) {
                 c.h.src, e.hops, static_cast<unsigned long>(e.event_id));
   a.markDelivered();
   enqueueAck(c.h.src, e.origin, e.event_id);
-#elif NODE_ID == 1
+#else  // relay: child's time is in our clock, convert one hop up
   EnvelopeEvent e = a.event();
   const std::int64_t now = esp_timer_get_time();
   if (!upstreamModel.fresh(now)) {
@@ -446,7 +461,12 @@ void maybeSubmitDemo(std::int64_t now) {
 #endif
 
 void setup() {
+  // USB serial: with a host attached but nobody reading the port, the default
+  // 100 ms timeout made every print block ~2 s, which broke LoRa sync. A 2 kB buffer
+  // holds a full ENVELOPE_JSON line; a 1 ms timeout drops logs instead of blocking.
+  Serial.setTxBufferSize(2048);
   Serial.begin(115200);
+  Serial.setTxTimeoutMs(1);
   delay(1200);
   gatewayBootId = esp_random();
   Serial.printf("NODE_ID=%d stratum=%d parent=%d child=%d LoRa v4 demo=%d\n",
@@ -472,6 +492,9 @@ void setup() {
   radio.setDio1Action(onDio1);
   armReceive();
   Serial.println("Radio ready v4");
+#if WIFI_UPLINK && NODE_ID == 0
+  uplink.begin();
+#endif
 #if AUDIO_CAPTURE_C6 && defined(HW_XIAO_C6) && !ML_DETECTOR
   if (!audioCapture.begin()) Serial.println("ADC_DISABLED: initialization failed");
 #endif
@@ -479,6 +502,9 @@ void setup() {
 
 void loop() {
   pollRadio();
+#if WIFI_UPLINK && NODE_ID == 0
+  uplink.poll();
+#endif
   const std::int64_t now = esp_timer_get_time();
 #if AUDIO_CAPTURE_C6 && defined(HW_XIAO_C6)
 #if ML_DETECTOR

@@ -21,3 +21,6 @@ lokalizator.db
 .pytest_cache/
 .env
 deploy
+
+# Gateway Wi-Fi / backend secrets
+communication/firmware/include/secrets.h

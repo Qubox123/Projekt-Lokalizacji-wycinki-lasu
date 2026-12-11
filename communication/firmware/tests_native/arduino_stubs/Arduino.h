@@ -1,3 +1,4 @@
+#include <cstddef>
 #pragma once
 #include <cstdint>
 #define IRAM_ATTR
@@ -12,5 +13,7 @@ struct SerialMock {
  void print(const char*){}
  void println(const char*){}
  void begin(int){}
+ std::size_t setTxBufferSize(std::size_t n){ return n; }
+ void setTxTimeoutMs(unsigned){}
 };
 static SerialMock Serial;

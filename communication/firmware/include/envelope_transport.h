@@ -29,7 +29,7 @@ inline std::uint8_t audioChunkCount(std::uint16_t n) {
   return static_cast<std::uint8_t>((n + AUDIO_CHUNK_SAMPLES - 1) / AUDIO_CHUNK_SAMPLES);
 }
 inline bool envelopeValid(const EnvelopeEvent& e) {
-  return e.origin <= 2 && e.count >= 1 && e.count <= AUDIO_MAX_SAMPLES &&
+  return e.origin <= MAX_NODE_ID && e.count >= 1 && e.count <= AUDIO_MAX_SAMPLES &&
          e.rate_hz >= 1 && e.rate_hz <= 1000 && e.start_parent_us >= 0;
 }
 inline AudioMetaFrame makeAudioMeta(const EnvelopeEvent& e,
@@ -73,7 +73,7 @@ class EnvelopeAssembler {
 public:
   // One assembler per origin. 'already delivered' lets us re-ack lost ACKs.
   EnvelopeReceive onMeta(const AudioMetaFrame& m) {
-    if (!validHeader(m.h) || m.h.type != AUDIO_META || m.origin > 2 ||
+    if (!validHeader(m.h) || m.h.type != AUDIO_META || m.origin > MAX_NODE_ID ||
         m.sample_count < 1 || m.sample_count > AUDIO_MAX_SAMPLES ||
         m.sample_rate_hz < 1 || m.sample_rate_hz > 1000 ||
         m.window_start_parent_us < 0) return EnvelopeReceive::INVALID;

@@ -35,7 +35,7 @@ class GatewayBridge:
 
     def process_line(self, line: str, receive_unix_us: int | None = None) -> dict | None:
         if not line.startswith(PREFIX):
-            if line.startswith(("GW_BOOT", "SYNC_CHAIN", "AUDIO_", "Radio ready")):
+            if line.startswith(("GW_BOOT", "SYNC_CHAIN", "AUDIO_", "Radio ready", "UPLINK")):
                 LOGGER.info("GW: %s", line.rstrip())
             return None
         try:
@@ -54,7 +54,7 @@ class GatewayBridge:
             rate_hz = int(message["sample_rate_hz"])
             samples = message["envelope"]
             demo = message["demo"]
-            if node not in ("node0", "node1", "node2"):
+            if node not in ("node0", "node1", "node2", "node3"):
                 raise ValueError("Unexpected node_id")
             if not isinstance(demo, bool):
                 raise ValueError("demo must be bool")
@@ -152,6 +152,9 @@ def main() -> int:
     p.add_argument("--api", default="http://127.0.0.1:8000")
     p.add_argument("--allow-demo", action="store_true", help="Post generated test envelopes")
     p.add_argument("--dry-run", action="store_true", help="Validate and print without POST")
+    p.add_argument("--gateway-cmd", action="append", default=[], metavar="CMD",
+                   help='Send a command to a Wi-Fi gateway and exit, e.g. "MODE wifi", '
+                        '"SET url https://host", "SET key ...", "STATUS" (repeatable)')
     args = p.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     bridge = GatewayBridge(api_base=args.api, allow_demo=args.allow_demo,
@@ -168,6 +171,18 @@ def main() -> int:
     LOGGER.info("Opening gateway %s @ %d baud", args.port, args.baud)
     try:
         with serial.Serial(args.port, args.baud, timeout=1) as conn:
+            if args.gateway_cmd:
+                for cmd in args.gateway_cmd:
+                    conn.write(cmd.encode() + b"\n")
+                deadline = time.monotonic() + 3
+                while time.monotonic() < deadline:
+                    line = conn.readline().decode("utf-8", "replace").strip()
+                    if line.startswith("UPLINK"):
+                        print(line)
+                return 0
+            # A Wi-Fi gateway (c6_gateway_wifi) stops posting itself, so nothing is sent twice.
+            # Older firmware ignores the line.
+            conn.write(b"MODE usb\n")
             while True:
                 try:
                     raw = conn.readline()

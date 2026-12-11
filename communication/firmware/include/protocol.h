@@ -9,6 +9,8 @@ static constexpr std::uint8_t PROTO_VERSION = 4;
 static constexpr std::size_t AUDIO_MAX_SAMPLES = 200;
 static constexpr std::size_t AUDIO_CHUNK_SAMPLES = 64;
 static constexpr std::uint8_t AUDIO_FLAG_DEMO = 1;
+// Highest node id the protocol accepts (gateway 0 + up to 3 sensors in the chain).
+static constexpr std::uint8_t MAX_NODE_ID = 3;
 
 enum : std::uint8_t {
   SYNC_REQ = 1, SYNC_REPLY = 2, TEST_EVENT = 3,
@@ -70,9 +72,9 @@ inline Frame makeFrame(std::uint8_t type, std::uint8_t src,
 }
 inline bool validHeader(const WireHeader& h) {
   return h.magic == PROTO_MAGIC && h.version == PROTO_VERSION &&
-         h.src <= 2 && h.dst <= 2;
+         h.src <= MAX_NODE_ID && h.dst <= MAX_NODE_ID;
 }
 inline bool validFrame(const Frame& f) {
   return f.magic == PROTO_MAGIC && f.version == PROTO_VERSION &&
-         f.src <= 2 && f.dst <= 2 && f.type >= SYNC_REQ && f.type <= FORWARDED_EVENT;
+         f.src <= MAX_NODE_ID && f.dst <= MAX_NODE_ID && f.type >= SYNC_REQ && f.type <= FORWARDED_EVENT;
 }

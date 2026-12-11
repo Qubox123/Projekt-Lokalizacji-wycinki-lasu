@@ -1,5 +1,7 @@
 # Brama przez Wi-Fi (bez komputera przy bramie)
 
+Instrukcja pokazu z bramą przez USB: [INSTRUKCJA_POKAZ.md](INSTRUKCJA_POKAZ.md).
+
 Układ: płytka **bez mikrofonu** jest bramą (`c6_gateway_wifi`), trzy płytki z mikrofonem są
 węzłami w łańcuchu **węzeł 3 → węzeł 2 → węzeł 1 → brama** (`c6_node1_ml`, `c6_node2_ml`,
 `c6_node3_ml`, `LAST_NODE_ID=3`). Wszystkie płytki muszą mieć firmware z tej gałęzi
